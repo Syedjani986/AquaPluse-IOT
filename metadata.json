@@ -1,0 +1,6 @@
+{
+  "name": "AquaPulse IoT — Smart Water Quality Monitor",
+  "description": "AI-Powered Smart Water Quality Monitoring Dashboard using ESP32, ThingSpeak REST API, Gemini analysis, and automated Gmail alerts.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
