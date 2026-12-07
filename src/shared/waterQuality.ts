@@ -151,6 +151,7 @@ export interface HourlyReportStatus {
 
 export interface AlertsPayload {
   emailConfigured: boolean;
+  emailTransport: 'Resend HTTPS' | 'Gmail HTTPS Relay' | 'Gmail SMTP' | 'Not Configured';
   recipientMasked: string | null;
   cooldownMinutes: number;
   hourlyReport: HourlyReportStatus;

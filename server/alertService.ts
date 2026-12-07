@@ -139,13 +139,35 @@ class WaterAlertManager {
     return '';
   }
 
+  private validateAppsScriptWebhook(rawUrl: string): string | null {
+    if (!rawUrl) return null;
+    try {
+      const parsed = new URL(rawUrl);
+      if (
+        parsed.protocol === 'https:' &&
+        parsed.hostname === 'script.google.com' &&
+        parsed.pathname.startsWith('/macros/s/')
+      ) {
+        return parsed.toString();
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   public getGmailConfig(): {
     configured: boolean;
+    transport: AlertsPayload['emailTransport'];
     hasUser: boolean;
     hasAppPassword: boolean;
     user: string;
     appPassword: string;
     recipient: string;
+    resendApiKey: string;
+    resendFrom: string;
+    gmailWebhookUrl: string | null;
+    gmailWebhookSecret: string;
   } {
     const user = this.findEnvValue(['GMAIL_USER', 'GMAIL_EMAIL', 'EMAIL_USER']);
     const rawPassword = this.findEnvValue([
@@ -157,13 +179,40 @@ class WaterAlertManager {
     const appPassword = rawPassword.replace(/\s+/g, '');
     const recipient =
       this.findEnvValue(['ALERT_RECIPIENT_EMAIL', 'RECIPIENT_EMAIL', 'ALERT_EMAIL']) || user;
+
+    const resendApiKey = this.findEnvValue(['RESEND_API_KEY']);
+    const resendFrom =
+      this.findEnvValue(['RESEND_FROM_EMAIL']) || 'AquaPulse IoT <onboarding@resend.dev>';
+    const gmailWebhookUrl = this.validateAppsScriptWebhook(
+      this.findEnvValue(['GMAIL_WEBHOOK_URL'])
+    );
+    const gmailWebhookSecret = this.findEnvValue(['GMAIL_WEBHOOK_SECRET']);
+
+    const smtpReady = Boolean(user && appPassword && recipient);
+    const resendReady = Boolean(resendApiKey && recipient);
+    const webhookReady = Boolean(gmailWebhookUrl && recipient);
+
+    let transport: AlertsPayload['emailTransport'] = 'Not Configured';
+    if (resendReady) {
+      transport = 'Resend HTTPS';
+    } else if (webhookReady) {
+      transport = 'Gmail HTTPS Relay';
+    } else if (smtpReady) {
+      transport = 'Gmail SMTP';
+    }
+
     return {
-      configured: Boolean(user && appPassword && recipient),
+      configured: resendReady || webhookReady || smtpReady,
+      transport,
       hasUser: Boolean(user),
       hasAppPassword: Boolean(appPassword),
       user,
       appPassword,
       recipient,
+      resendApiKey,
+      resendFrom,
+      gmailWebhookUrl,
+      gmailWebhookSecret,
     };
   }
 
@@ -188,17 +237,100 @@ class WaterAlertManager {
     const cfg = this.getGmailConfig();
     if (!cfg.configured) {
       const missing: string[] = [];
-      if (!cfg.hasUser) missing.push('GMAIL_USER');
-      if (!cfg.hasAppPassword) missing.push('GMAIL_APP_PASSWORD');
+      if (!cfg.recipient) missing.push('ALERT_RECIPIENT_EMAIL (or GMAIL_USER)');
+      if (!cfg.resendApiKey && !cfg.gmailWebhookUrl && !cfg.hasAppPassword) {
+        missing.push('RESEND_API_KEY (recommended on Render Free Tier) or GMAIL_APP_PASSWORD');
+      }
       return {
         status: 'smtp_not_configured',
-        note: `Missing ${missing.join(' and ')} in Settings > Secrets. Add ${missing.length === 1 ? 'this secret' : 'these secrets'} on the server to enable automated Gmail delivery.`,
+        note: `Missing ${missing.join(' and ')} on the server to enable automated email delivery.`,
       };
     }
 
+    // Tier 1: Resend HTTPS API (Port 443 — works reliably on Render Free Tier)
+    if (cfg.transport === 'Resend HTTPS') {
+      try {
+        const res = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${cfg.resendApiKey}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            from: cfg.resendFrom,
+            to: [cfg.recipient],
+            subject,
+            text: textBody,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+
+        if (!res.ok) {
+          const errJson = (await res.json().catch(() => ({}))) as { message?: string };
+          return {
+            status: 'failed',
+            note: `Resend HTTPS delivery failed (HTTP ${res.status}): ${errJson.message || 'Check RESEND_API_KEY and recipient email.'}`,
+          };
+        }
+
+        return {
+          status: 'sent',
+          note: `Email delivered via Resend HTTPS to ${this.maskEmail(cfg.recipient)}.`,
+        };
+      } catch (err: unknown) {
+        const reason = err instanceof Error ? err.message : 'HTTPS request error';
+        return {
+          status: 'failed',
+          note: `Resend HTTPS delivery failed: ${reason}`,
+        };
+      }
+    }
+
+    // Tier 2: Google Apps Script Gmail HTTPS Relay (Port 443 — sends from your own Gmail on Render Free Tier)
+    if (cfg.transport === 'Gmail HTTPS Relay' && cfg.gmailWebhookUrl) {
+      try {
+        const res = await fetch(cfg.gmailWebhookUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            to: cfg.recipient,
+            subject,
+            body: textBody,
+            secret: cfg.gmailWebhookSecret || undefined,
+          }),
+          signal: AbortSignal.timeout(12000),
+        });
+
+        if (!res.ok) {
+          return {
+            status: 'failed',
+            note: `Gmail HTTPS Relay returned HTTP ${res.status}. Verify your Google Apps Script Web App deployment.`,
+          };
+        }
+
+        return {
+          status: 'sent',
+          note: `Email delivered via Gmail HTTPS Relay to ${this.maskEmail(cfg.recipient)}.`,
+        };
+      } catch (err: unknown) {
+        const reason = err instanceof Error ? err.message : 'Relay request error';
+        return {
+          status: 'failed',
+          note: `Gmail HTTPS Relay failed: ${reason}`,
+        };
+      }
+    }
+
+    // Tier 3: Direct Gmail SMTP with fast 10s timeouts so it never hangs on blocked SMTP hosts
     try {
       const transporter = nodemailer.createTransport({
-        service: 'gmail',
+        host: 'smtp.gmail.com',
+        port: 587,
+        secure: false,
+        requireTLS: true,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 10000,
         auth: {
           user: cfg.user,
           pass: cfg.appPassword,
@@ -217,10 +349,16 @@ class WaterAlertManager {
         note: `Automated Gmail alert dispatched to ${this.maskEmail(cfg.recipient)}.`,
       };
     } catch (err: unknown) {
-      const reason = err instanceof Error ? err.message : 'SMTP dispatch error';
+      const rawReason = err instanceof Error ? err.message : 'SMTP dispatch error';
+      const isPortBlocked = /timeout|ETIMEDOUT|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH/i.test(
+        rawReason
+      );
+      const hint = isPortBlocked
+        ? ' Render Free Tier blocks outbound SMTP ports (25/465/587). Add RESEND_API_KEY (free at resend.com) or GMAIL_WEBHOOK_URL in Render Environment Variables to send emails over HTTPS port 443.'
+        : '';
       return {
         status: 'failed',
-        note: `Gmail SMTP delivery failed: ${reason}`,
+        note: `Gmail SMTP delivery failed: ${rawReason}.${hint}`,
       };
     }
   }
@@ -573,6 +711,7 @@ class WaterAlertManager {
     const cfg = this.getGmailConfig();
     return {
       emailConfigured: cfg.configured,
+      emailTransport: cfg.transport,
       recipientMasked: this.maskEmail(cfg.recipient),
       cooldownMinutes: this.getCooldownMinutes(),
       hourlyReport: this.getHourlyReportStatus(),

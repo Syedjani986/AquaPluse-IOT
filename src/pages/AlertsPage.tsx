@@ -243,12 +243,14 @@ export function AlertsPage({
                   alertsData?.emailConfigured ? 'text-emerald-400' : 'text-amber-400'
                 }`}
               >
-                {alertsData?.emailConfigured ? 'SMTP Ready' : 'Awaiting Env Vars'}
+                {alertsData?.emailConfigured
+                  ? alertsData.emailTransport
+                  : 'Awaiting Env Vars'}
               </span>
             </div>
 
             <p className="text-xs leading-relaxed text-slate-300">
-              Dispatches secure backend notifications via Gmail SMTP (Nodemailer) when pH, temperature, turbidity, or TDS crosses Warning or Critical thresholds. Duplicate emails for the same ongoing condition are suppressed until severity escalates, resolves, or the{' '}
+              Dispatches secure backend notifications via HTTPS (Resend / Gmail Relay) or Gmail SMTP when pH, temperature, turbidity, or TDS crosses Warning or Critical thresholds. Duplicate emails for the same ongoing condition are suppressed until severity escalates, resolves, or the{' '}
               <span className="font-mono text-slate-100">
                 {alertsData?.cooldownMinutes ?? 60}-minute
               </span>{' '}
@@ -263,9 +265,9 @@ export function AlertsPage({
                 </span>
               </div>
               <div>
-                Server Secrets:{' '}
+                Transport:{' '}
                 <span className="text-slate-300">
-                  GMAIL_USER, GMAIL_APP_PASSWORD
+                  {alertsData?.emailTransport ?? 'Not Configured'}
                 </span>
               </div>
             </div>

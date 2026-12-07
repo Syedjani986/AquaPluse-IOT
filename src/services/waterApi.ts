@@ -48,11 +48,12 @@ export async function sendTestAlertEmail(): Promise<{ ok: boolean; message: stri
   const response = await fetch('/api/alerts/test-email', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    signal: AbortSignal.timeout(20000),
   });
   const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
   return {
     ok: Boolean(data.ok),
-    message: data.message || data.error || 'Unable to verify Gmail alert transport.',
+    message: data.message || data.error || 'Unable to verify email transport.',
   };
 }
 
@@ -71,11 +72,12 @@ export async function sendHourlySummaryNow(): Promise<{ ok: boolean; message: st
   const response = await fetch('/api/alerts/send-hourly-now', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    signal: AbortSignal.timeout(20000),
   });
   const data = (await response.json()) as { ok?: boolean; message?: string; error?: string };
   return {
     ok: Boolean(data.ok),
-    message: data.message || data.error || 'Unable to send hourly Gmail summary.',
+    message: data.message || data.error || 'Unable to send hourly email summary.',
   };
 }
 
